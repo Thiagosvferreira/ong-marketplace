@@ -5,9 +5,10 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Product } from './entities/product.entity';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Product])],
+  imports: [TypeOrmModule.forFeature([Product])], // <-- Este módulo "possui" o Product
   controllers: [ProductsController],
   providers: [ProductsService],
-  exports: [ProductsService], // <-- NOVA LINHA (Torna o serviço "público")
+  // Exporta o serviço E o TypeOrmModule para outros módulos usarem
+  exports: [ProductsService, TypeOrmModule], // <-- MUDANÇA CRÍTICA
 })
 export class ProductsModule {}

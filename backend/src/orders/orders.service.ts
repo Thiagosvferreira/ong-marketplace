@@ -1,18 +1,29 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import { Injectable, BadRequestException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, EntityManager, In } from 'typeorm';
 import { Order } from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
 import { CreateOrderDto } from './dto/create-order.dto';
-import { ProductsService } from 'src/products/products.service';
+import { Product } from 'src/products/entities/product.entity';
+import { InjectQueue } from '@nestjs/bullmq'; // <-- 1. IMPORTAR
+import { Queue } from 'bullmq'; // <-- 1. IMPORTAR
 
 @Injectable()
 export class OrdersService {
+  private readonly logger = new Logger(OrdersService.name);
+
   constructor(
     @InjectRepository(Order)
     private ordersRepository: Repository<Order>,
-    // O ProductsService foi exportado e agora pode ser injetado aqui
-    private productsService: ProductsService,
+    
+    @InjectRepository(Product)
+    private productsRepository: Repository<Product>,
+
+    private entityManager: EntityManager,
+
+    // 2. Injeta a fila "orders"
+    @InjectQueue('orders') 
+    private ordersQueue: Queue,
   ) {}
 
   async create(createOrderDto: CreateOrderDto) {
@@ -22,50 +33,81 @@ export class OrdersService {
       throw new BadRequestException('O carrinho não pode estar vazio');
     }
 
-    // 1. Pega os IDs de todos os produtos no carrinho
-    const productIds = cart.map((item) => item.productId);
+    // --- Início da Transação ---
+    const savedOrder = await this.entityManager.transaction(async (manager) => {
+      this.logger.log('Iniciando transação de novo pedido...');
 
-    // 2. Busca todos os produtos do banco de uma só vez
-    const productsInDb = await this.productsService.findProductsByIds(productIds);
+      const productIds = cart.map((item) => item.productId);
+      const productsInDb = await manager.find(Product, {
+        where: { id: In(productIds) },
+        lock: { mode: 'pessimistic_write' },
+      });
 
-    // 3. Verifica o estoque e calcula o preço
-    let total_price = 0;
-    const orderItems: OrderItem[] = [];
+      const productsMap = new Map(productsInDb.map((p) => [p.id, p]));
+      let total_price = 0;
+      const orderItems: OrderItem[] = [];
 
-    for (const item of cart) {
-      const product = productsInDb.find((p) => p.id === item.productId);
+      for (const item of cart) {
+        const product = productsMap.get(item.productId);
 
-      // Validação de segurança
-      if (!product) {
-        throw new BadRequestException(`Produto com ID ${item.productId} não encontrado.`);
+        if (!product) {
+          throw new BadRequestException(`Produto com ID ${item.productId} não encontrado.`);
+        }
+
+        if (product.stock_qty < item.quantity) {
+          throw new BadRequestException(
+            `Estoque insuficiente para ${product.name}. Disponível: ${product.stock_qty}`,
+          );
+        }
+
+        total_price += product.price * item.quantity;
+
+        const newOrderItem = manager.create(OrderItem, {
+          product_id: product.id,
+          organization_id: product.organization_id,
+          quantity: item.quantity,
+          price_at_purchase: product.price,
+        });
+        orderItems.push(newOrderItem);
       }
 
-      // Validação de estoque (Etapa 1 não pedia baixa, mas pedia validação)
-      // (Vamos deixar a validação de estoque para a Etapa 2,
-      // conforme o desafio pedia para não se preocupar com isso agora)
-      
-      // Adiciona ao total
-      total_price += product.price * item.quantity;
+      const newOrder = manager.create(Order, {
+        customer_name,
+        customer_email,
+        status: 'PENDING', // O pedido começa PENDENTE
+        total_price,
+        items: orderItems,
+      });
 
-      // Cria a entidade OrderItem
-      const newOrderItem = new OrderItem();
-      newOrderItem.product_id = product.id;
-      newOrderItem.organization_id = product.organization_id; // <-- Ponto Crítico
-      newOrderItem.quantity = item.quantity;
-      newOrderItem.price_at_purchase = product.price; // Congela o preço
+      const order = await manager.save(newOrder);
+      this.logger.log(`Pedido ${order.id} salvo, aguardando baixa de estoque.`);
 
-      orderItems.push(newOrderItem);
-    }
+      for (const item of cart) {
+        await manager.decrement(
+          Product,
+          { id: item.productId },
+          'stock_qty',
+          item.quantity,
+        );
+      }
 
-    // 4. Cria a entidade Order "mãe"
-    const newOrder = new Order();
-    newOrder.customer_name = customer_name;
-    newOrder.customer_email = customer_email;
-    newOrder.status = 'PENDING';
-    newOrder.total_price = total_price;
-    newOrder.items = orderItems; // Associa os itens ao pedido
+      this.logger.log(`Baixa de estoque concluída. Commitando transação.`);
+      return order; // Retorna o pedido salvo
+    });
+    // --- Fim da Transação ---
 
-    // 5. Salva o pedido e os itens (graças ao 'cascade: true' na entidade Order)
-    return this.ordersRepository.save(newOrder);
+    // 3. ADICIONA O "BILHETE" À FILA (DEPOIS DA TRANSAÇÃO)
+    this.logger.log(`Adicionando Job para o Pedido ${savedOrder.id} à fila "orders".`);
+    await this.ordersQueue.add(
+      'process-payment', // Nome do tipo de job
+      { orderId: savedOrder.id }, // O "bilhete" (dados)
+      { 
+        attempts: 3, // Tenta 3 vezes se falhar
+        backoff: { type: 'exponential', delay: 1000 }, // Espera 1s, 2s, 4s...
+      }
+    );
+
+    // 4. Retorna para o cliente IMEDIATAMENTE
+    return savedOrder;
   }
 }

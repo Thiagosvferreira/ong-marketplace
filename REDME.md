@@ -2,15 +2,17 @@
 
 Este é um projeto full-stack que implementa um marketplace para ONGs, construído como parte de um desafio técnico. A aplicação consiste em um Backend (API) em NestJS (Node.js) e um Frontend (Portal) em Next.js (React), todos orquestrados com Docker Compose.
 
-O projeto cumpre todos os requisitos obrigatórios da **Etapa 1 (MVP Funcional)**.
+O projeto cumpre todos os requisitos obrigatórios da **Etapa 1 (MVP Funcional)** e da **Etapa 2 (Nível Sênior)**.
 
 ---
 
-## ✅ Funcionalidades Implementadas (Etapa 1)
+## ✅ Funcionalidades Implementadas
+
+### Etapa 1: O MVP Funcional (100% Concluído)
 
 * **1. Área da ONG (Restrita):**
     * **Autenticação:** Sistema de login com JWT (`POST /auth/login`).
-    * **Segurança Multi-Tenancy (Crítica):** A API garante que um utilizador autenticado (ONG) só pode ler, criar, atualizar ou apagar os **seus próprios produtos**. O `organization_id` é lido do token JWT, nunca confiado do cliente.
+    * **Segurança Multi-Tenancy (Crítica):** A API garante que um utilizador autenticado (ONG) só pode ler, criar, atualizar ou apagar os **seus próprios produtos**. O `organization_id` é lido do token JWT.
     * **CRUD de Produtos:** `POST`, `GET`, `PATCH`, `DELETE` em `/products`, todos protegidos pelo "Guarda" JWT e filtrados pelo `organization_id`.
 
 * **2. Portal Público:**
@@ -18,18 +20,36 @@ O projeto cumpre todos os requisitos obrigatórios da **Etapa 1 (MVP Funcional)*
     * **Filtros Manuais:** A API (`/portal/products`) aceita filtros por `category`, `price_min` e `price_max`.
     * **Paginação:** A API (`/portal/products`) aceita `page` e `limit` para paginação.
     * **Busca Inteligente (AI):** Endpoint `GET /portal/search` que usa a API Google Gemini para converter linguagem natural (ex: "doces até 50 reais") em filtros JSON.
-    * **Resiliência/Fallback (Crítico):** Se a chamada à AI falhar ou demorar mais de 3 segundos (timeout), a busca reverte automaticamente para uma busca de texto simples (`ILIKE`) no nome e descrição.
+    * **Resiliência/Fallback (Crítico):** Se a chamada à AI falhar ou demorar mais de 3 segundos (timeout), a busca reverte automaticamente para uma busca avançada (Full-Text Search).
 
 * **3. Carrinho e Pedido:**
     * Endpoint público `POST /orders` que recebe os dados do cliente e um "carrinho" (`cart`).
-    * O sistema valida os produtos, calcula o preço total (com base nos preços do banco de dados) e persiste o Pedido e os Itens do Pedido no banco.
+    * O sistema valida os produtos, calcula o preço total e persiste o Pedido e os Itens do Pedido no banco.
 
 * **4. Logs e Observabilidade:**
-    * A API usa `nestjs-pino` para gerar logs estruturados (JSON) para cada requisição HTTP, mostrando rota, método, status e latência.
-    * Um log *específico* é gerado para a **Busca Inteligente**, detalhando a entrada do utilizador, os filtros gerados pela AI, e se o fallback foi aplicado (`ai_success: false`).
+    * A API usa `nestjs-pino` para gerar logs estruturados (JSON) para cada requisição HTTP.
+    * Um log *específico* é gerado para a **Busca Inteligente** (`context: 'AISearch'`), detalhando a entrada do utilizador, os filtros gerados pela AI, e se o fallback foi aplicado.
 
 * **5. Infraestrutura:**
-    * Todo o ambiente (Backend, Frontend, Banco de Dados) é 100% orquestrado com **Docker Compose**.
+    * Todo o ambiente (Backend, Frontend, Banco de Dados, Redis) é 100% orquestrado com **Docker Compose**.
+
+### Etapa 2: Complexidade e Arquitetura (100% Concluído)
+
+* **5. Consistência de Estoque (Obrigatório):**
+    * A criação de pedidos (`POST /orders`) foi movida para uma **Transação de Banco de Dados** atômica.
+    * O sistema utiliza **Bloqueio Pessimista (`FOR UPDATE`)** nas linhas dos produtos para garantir que o estoque não seja sobrevendido (overselling) em cenários de alta concorrência.
+    * Se o estoque for insuficiente para qualquer item, a transação inteira sofre `ROLLBACK` e o utilizador é notificado com um erro `400 Bad Request`.
+    * Se o pedido for bem-sucedido, o estoque é decrementado (`stock_qty = stock_qty - 1`) e a transação sofre `COMMIT`.
+
+* **6. Processamento Assíncrono (Obrigatório):**
+    * Tarefas lentas (simulação de pagamento e notificações) são desacopladas da resposta ao cliente usando uma arquitetura de Filas e Workers com **Redis** e **BullMQ**.
+    * Após a transação de estoque ser confirmada, um "job" é adicionado à fila `orders`.
+    * Um `OrderProcessor` (Worker) escuta a fila e executa a simulação de pagamento e notificações em segundo plano, garantindo uma resposta imediata (`201 Created`) para o cliente.
+    * Os jobs são configurados com **retentativas** (`attempts: 3`) e `backoff` exponencial em caso de falha.
+
+* **7. Aprofundamento (Opção A: Busca Avançada):**
+    * O *fallback* da Busca AI foi otimizado. Em vez de um `ILIKE` (lento), foi implementado o **Full-Text Search (FTS) do PostgreSQL**.
+    * Uma coluna `search_vector` e um índice `GIN` foram adicionados à tabela `products`, permitindo buscas semânticas, rápidas e que entendem plural/singular (ex: buscar "vasos" encontra "Vaso").
 
 ---
 
@@ -38,6 +58,7 @@ O projeto cumpre todos os requisitos obrigatórios da **Etapa 1 (MVP Funcional)*
 * **Backend:** Node.js, NestJS (TypeScript), TypeORM
 * **Frontend:** Next.js (React, TypeScript), Tailwind CSS
 * **Banco de Dados:** PostgreSQL 15
+* **Filas:** Redis 7, BullMQ
 * **Infraestrutura:** Docker & Docker Compose
 * **Autenticação:** JWT (Tokens)
 * **Logs:** `nestjs-pino`
@@ -61,82 +82,4 @@ O projeto cumpre todos os requisitos obrigatórios da **Etapa 1 (MVP Funcional)*
     ```
 
 2.  **Criar o Ficheiro de Ambiente:**
-    * Copie o ficheiro de exemplo `.env.example` para um novo ficheiro chamado `.env`.
-    * (No Windows): `copy .env.example .env`
-    * (No Linux/Mac): `cp .env.example .env`
-    * *Nota: As senhas e chaves padrão já estão configuradas para o ambiente Docker.*
-
-3.  **Subir os Containers:**
-    * Este comando vai construir as imagens do backend e frontend e iniciar todos os serviços.
-    ```bash
-    docker-compose up -d --build
-    ```
-    * *Isto pode demorar alguns minutos na primeira vez, pois está a instalar todas as dependências (npm install).*
-
-4.  **Pronto!** O ambiente está a rodar:
-    * **Frontend (Portal Público):** [http://localhost](http://localhost)
-    * **Backend (API):** [http://localhost:3000](http://localhost:3000)
-    * **Adminer (Gestor de BD):** [http://localhost:8080](http://localhost:8080)
-
----
-
-## 🔧 Esquema do Banco de Dados (Textual)
-
-* `organizations`: Armazena as ONGs (Tenants).
-* `users`: Armazena os logins das ONGs (staff). Ligado a `organizations` (um `user` pertence a uma `organization`).
-* `products`: Armazena os produtos. Ligado a `organizations` (um `product` pertence a uma `organization`).
-* `orders`: O "cabeçalho" do pedido (dados do cliente, total).
-* `order_items`: Os "itens" do pedido (produto, quantidade, preço congelado). Ligado a `orders` e `products`.
-
----
-
-## 🗺️ Principais Rotas da API
-
-Pode testar todas as rotas no Postman ou ferramenta similar.
-
-### Rotas Públicas (Não exigem Token)
-
-* `GET /portal/products`: Lista todos os produtos (paginado).
-    * *Query Params:* `page`, `limit`, `category`, `price_min`, `price_max`
-* `GET /portal/search`: Busca Inteligente (AI).
-    * *Query Params:* `q` (ex: `?q=vasos baratos`)
-* `POST /orders`: Cria um novo pedido.
-    * *Body:* `{ customer_name, customer_email, cart: [{ productId, quantity }] }`
-
-### Rotas Restritas (Exigem Token JWT)
-
-* `POST /auth/login`: Faz o login e obtém um `access_token`.
-    * *Credenciais de Teste (do `init.sql`):*
-    * **Email:** `admin@artesanato.org`
-    * **Senha:** `123456`
-
-* `GET /products`: (Protegido) Lista **apenas** os produtos da ONG do utilizador logado.
-* `POST /products`: (Protegido) Cria um novo produto para a ONG do utilizador.
-* `PATCH /products/:id`: (Protegido) Atualiza um produto. **Só funciona se o produto pertencer à ONG do utilizador.**
-* `DELETE /products/:id`: (Protegido) Apaga um produto. **Só funciona se o produto pertencer à ONG do utilizador.**
-
----
-
-## 🧠 Busca Inteligente (AI)
-
-* **Configuração:** Para a AI funcionar, a variável `GEMINI_API_KEY` deve ser definida no ficheiro `.env` e o `docker-compose.yml`.
-* **Tempo Limite:** Um timeout de **3000ms (3 segundos)** foi implementado no `portal.service.ts`.
-* **Fallback (Crítico):** Se a API Key estiver em falta, se a chamada à AI falhar, ou se demorar mais de 3 segundos, o sistema aplica o **fallback**. O fallback é uma busca de texto simples (`ILIKE`) nas colunas `name` e `description` dos produtos.
-* **Resposta:** A rota `/portal/search` sempre retorna um objeto que informa ao frontend se a AI funcionou e qual a interpretação:
-    ```json
-    {
-      "interpretation": "Fallback: Buscando por \"geleia\"",
-      "ai_success": false,
-      "fallback_applied": true,
-      "data": [ ... (dados) ... ]
-    }
-    ```
-
-## 📈 Logs
-
-* **Visualização:** Para ver os logs de requisições HTTP em tempo real, corra:
-    ```bash
-    docker-compose logs -f backend
-    ```
-* **Formato:** Os logs são JSON formatados (graças ao `nestjs-pino`), incluindo `method`, `url`, `statusCode` e `responseTime`.
-* **Log da AI:** A busca `/portal/search` gera um log especial com o contexto `AISearch`, `input_text`, `generated_filters`, e `fallback_applied`.
+    * Copie o ficheiro de

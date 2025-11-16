@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, FindManyOptions, Between, MoreThanOrEqual, LessThanOrEqual, ILike, In } from 'typeorm'; // <-- IMPORTA O 'In'
+import { Repository, FindManyOptions, Between, MoreThanOrEqual, LessThanOrEqual, ILike, In } from 'typeorm';
 import { Product } from './entities/product.entity';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
@@ -46,7 +46,9 @@ export class ProductsService {
       options.where['category'] = category;
     }
     
+    // Se a AI mandar keywords, usa a busca de texto simples (ou FTS)
     if (keywords) {
+      // (Vamos deixar o findAllPublic usar o ILIKE simples por agora)
       options.where['name'] = ILike(`%${keywords}%`);
     }
 
@@ -61,24 +63,28 @@ export class ProductsService {
     return this.productsRepository.find(options);
   }
   
-  // --- MÉTODO NOVO (Para o Carrinho) ---
-  // Recebe um array de IDs e retorna os produtos
+  // --- MÉTODO PARA O CARRINHO ---
   findProductsByIds(ids: string[]): Promise<Product[]> {
     return this.productsRepository.find({
-      where: { id: In(ids) }, // "SELECT * FROM products WHERE id IN ('id1', 'id2', ...)"
+      where: { id: In(ids) },
     });
   }
 
-  // --- FALLBACK DE BUSCA ---
+  // --- FALLBACK DE BUSCA (ATUALIZADO PARA FTS) ---
   searchByText(text: string) {
-    this.logger.log(`Executing fallback text search for: "${text}"`);
-    return this.productsRepository.find({
-      where: [
-        { name: ILike(`%${text}%`) },
-        { description: ILike(`%${text}%`) },
-      ],
-      take: 20,
-    });
+    this.logger.log(`Executing ADVANCED Full-Text Search (FTS) for: "${text}"`);
+
+    // 1. Converte a busca (ex: "vaso cerâmica") para o formato do FTS (ex: 'vaso' & 'cerâmica')
+    const formattedQuery = text.trim().split(' ').join(' & ');
+
+    // 2. Usa o "raw" do TypeORM para usar os operadores do Postgres
+    return this.productsRepository
+      .createQueryBuilder('product')
+      .where("product.search_vector @@ to_tsquery('portuguese', :query)", {
+        query: formattedQuery,
+      })
+      .take(20)
+      .getMany(); // .getMany() executa a query e retorna as entidades Product
   }
 
   // --- READ ONE (Inseguro por enquanto) ---

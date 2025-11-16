@@ -18,6 +18,8 @@ const users_module_1 = require("./users/users.module");
 const portal_module_1 = require("./portal/portal.module");
 const orders_module_1 = require("./orders/orders.module");
 const nestjs_pino_1 = require("nestjs-pino");
+const bullmq_1 = require("@nestjs/bullmq");
+const processors_module_1 = require("./processors/processors.module");
 let AppModule = class AppModule {
 };
 exports.AppModule = AppModule;
@@ -49,6 +51,16 @@ exports.AppModule = AppModule = __decorate([
                 isGlobal: true,
                 envFilePath: '.env',
             }),
+            bullmq_1.BullModule.forRootAsync({
+                imports: [config_1.ConfigModule],
+                inject: [config_1.ConfigService],
+                useFactory: (configService) => ({
+                    connection: {
+                        host: configService.get('REDIS_HOST'),
+                        port: configService.get('REDIS_PORT'),
+                    },
+                }),
+            }),
             typeorm_1.TypeOrmModule.forRootAsync({
                 imports: [config_1.ConfigModule],
                 inject: [config_1.ConfigService],
@@ -68,6 +80,7 @@ exports.AppModule = AppModule = __decorate([
             users_module_1.UsersModule,
             portal_module_1.PortalModule,
             orders_module_1.OrdersModule,
+            processors_module_1.ProcessorsModule,
         ],
         controllers: [app_controller_1.AppController],
         providers: [app_service_1.AppService],

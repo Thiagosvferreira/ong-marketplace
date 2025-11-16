@@ -66,14 +66,15 @@ let ProductsService = ProductsService_1 = class ProductsService {
         });
     }
     searchByText(text) {
-        this.logger.log(`Executing fallback text search for: "${text}"`);
-        return this.productsRepository.find({
-            where: [
-                { name: (0, typeorm_2.ILike)(`%${text}%`) },
-                { description: (0, typeorm_2.ILike)(`%${text}%`) },
-            ],
-            take: 20,
-        });
+        this.logger.log(`Executing ADVANCED Full-Text Search (FTS) for: "${text}"`);
+        const formattedQuery = text.trim().split(' ').join(' & ');
+        return this.productsRepository
+            .createQueryBuilder('product')
+            .where("product.search_vector @@ to_tsquery('portuguese', :query)", {
+            query: formattedQuery,
+        })
+            .take(20)
+            .getMany();
     }
     findOne(id) {
         return `This action returns a #${id} product`;

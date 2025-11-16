@@ -31,7 +31,20 @@ services:
     networks:
       - marketplace_net
 
-  # 3. Serviço do Backend (Nossa API NestJS)
+  # --- 3. NOVO SERVIÇO: REDIS ---
+  redis:
+    image: redis:7-alpine
+    container_name: marketplace_redis
+    restart: always
+    ports:
+      - "6379:6379" # Expõe a porta do Redis
+    volumes:
+      - redis_data:/data # Persiste os dados da fila
+    networks:
+      - marketplace_net
+  # --- FIM DO NOVO SERVIÇO ---
+
+  # 4. Serviço do Backend (API)
   backend:
     container_name: marketplace_api
     build:
@@ -53,21 +66,25 @@ services:
       DB_PORT: ${DB_PORT}
       JWT_SECRET: ${JWT_SECRET}
       GEMINI_API_KEY: ${GEMINI_API_KEY}
+      # --- VARIÁVEIS DO REDIS ADICIONADAS ---
+      REDIS_HOST: ${REDIS_HOST}
+      REDIS_PORT: ${REDIS_PORT}
     depends_on:
       db:
         condition: service_healthy
+      redis: # <-- O Backend agora depende do Redis
+        condition: service_started
 
-  # 4. Serviço do Frontend (MODIFICADO PARA DEV)
+  # 5. Serviço do Frontend (Site)
   frontend:
     container_name: marketplace_web
     build:
       context: ./frontend
-      # Não precisamos de 'target' pois o Dockerfile é simples
     ports:
-      - "80:3000" # Mapeia a porta 3000 (do 'npm run dev') para a porta 80 (localhost)
+      - "80:3000"
     volumes:
-      - ./frontend:/app # Mapeia o seu código local para dentro do container
-      - /app/node_modules # Diz ao Docker: "Não substitua o node_modules de dentro!"
+      - ./frontend:/app
+      - /app/node_modules
     networks:
       - marketplace_net
     depends_on:
@@ -75,6 +92,7 @@ services:
 
 volumes:
   postgres_data:
+  redis_data: # <-- NOVO VOLUME
 
 networks:
   marketplace_net:

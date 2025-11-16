@@ -8,25 +8,25 @@ import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { PortalModule } from './portal/portal.module';
 import { OrdersModule } from './orders/orders.module';
-import { LoggerModule } from 'nestjs-pino'; // <-- CORRIGIDO
+import { LoggerModule } from 'nestjs-pino';
+import { BullModule } from '@nestjs/bullmq'; // <-- 1. IMPORTAR O BULL
+import { ProcessorsModule } from './processors/processors.module'; // <-- IMPORTAR O NOVO MÓDULO
 
 @Module({
   imports: [
-    // 1. Módulo de Logger (JSON estruturado)
-    LoggerModule.forRoot({ // <-- CORRIGIDO
+    LoggerModule.forRoot({
       pinoHttp: {
         transport: {
-          target: 'pino-pretty', // Formata o log para ficar legível no terminal
+          target: 'pino-pretty',
           options: {
             singleLine: true,
             colorize: true,
             translateTime: 'SYS:dd/mm/yyyy HH:MM:ss',
           },
         },
-        // Define quais informações queremos no log de cada requisição
         serializers: {
           req(req) {
-            req.body = '... (body omitted) ...'; // Omitir o body para não vazar senhas
+            req.body = '... (body omitted) ...';
             return req;
           },
         },
@@ -36,13 +36,25 @@ import { LoggerModule } from 'nestjs-pino'; // <-- CORRIGIDO
       },
     }),
 
-    // 2. Módulo de Configuração (lê o .env)
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: '.env',
     }),
 
-    // 3. Módulo de Conexão com o Banco (TypeORM)
+    // --- 2. CONFIGURAR O BULLMQ GLOBALMENTE ---
+    BullModule.forRootAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => ({
+        // Conexão com o Redis que definimos no .env
+        connection: {
+          host: configService.get<string>('REDIS_HOST'),
+          port: configService.get<number>('REDIS_PORT'),
+        },
+      }),
+    }),
+    // --- FIM DA CONFIGURAÇÃO DO BULL ---
+
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
@@ -58,12 +70,13 @@ import { LoggerModule } from 'nestjs-pino'; // <-- CORRIGIDO
       }),
     }),
 
-    // 4. Nossos Módulos de Funcionalidade
+    // Módulos de Funcionalidade
     ProductsModule,
     AuthModule,
     UsersModule,
     PortalModule,
     OrdersModule,
+    ProcessorsModule, // <-- REGISTAR O NOVO MÓDULO
   ],
   controllers: [AppController],
   providers: [AppService],
