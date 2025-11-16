@@ -1,0 +1,80 @@
+services:
+  # 1. Serviço do Banco de Dados (PostgreSQL)
+  db:
+    image: postgres:15-alpine
+    container_name: marketplace_db
+    restart: always
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - marketplace_net
+
+  # 2. Serviço de Visualização do DB (Adminer)
+  adminer:
+    image: adminer
+    container_name: marketplace_adminer
+    restart: always
+    ports:
+      - "8080:8080"
+    networks:
+      - marketplace_net
+
+  # 3. Serviço do Backend (Nossa API NestJS)
+  backend:
+    container_name: marketplace_api
+    build:
+      context: ./backend
+      target: development
+    ports:
+      - "3000:3000"
+      - "9229:9229"
+    volumes:
+      - ./backend:/app
+      - /app/node_modules
+    networks:
+      - marketplace_net
+    environment:
+      DB_HOST: ${DB_HOST}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME}
+      DB_PORT: ${DB_PORT}
+      JWT_SECRET: ${JWT_SECRET}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # 4. Serviço do Frontend (MODIFICADO PARA DEV)
+  frontend:
+    container_name: marketplace_web
+    build:
+      context: ./frontend
+      # Não precisamos de 'target' pois o Dockerfile é simples
+    ports:
+      - "80:3000" # Mapeia a porta 3000 (do 'npm run dev') para a porta 80 (localhost)
+    volumes:
+      - ./frontend:/app # Mapeia o seu código local para dentro do container
+      - /app/node_modules # Diz ao Docker: "Não substitua o node_modules de dentro!"
+    networks:
+      - marketplace_net
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
+
+networks:
+  marketplace_net:
